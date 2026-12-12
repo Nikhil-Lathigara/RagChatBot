@@ -12,6 +12,10 @@ import config
 def get_vector_store() -> QdrantVectorStore:
     if not config.GEMINI_API_KEY:
         raise RuntimeError("Set GEMINI_API_KEY to enable Gemini embeddings.")
+    if not config.QDRANT_URL:
+        raise RuntimeError("Set QDRANT_URL to enable the vector database.")
+    if "your-qdrant-instance" in config.QDRANT_URL.lower():
+        raise RuntimeError("Replace the placeholder QDRANT_URL with a deployed Qdrant URL.")
 
     distance_names = {
         "cosine": models.Distance.COSINE,

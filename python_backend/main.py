@@ -39,7 +39,16 @@ class ChatRequest(BaseModel):
 
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "configuration": {
+            "gemini": bool(config.GEMINI_API_KEY),
+            "qdrantUrl": bool(
+                config.QDRANT_URL
+                and "your-qdrant-instance" not in config.QDRANT_URL.lower()
+            ),
+        },
+    }
 
 
 @app.post("/upload/pdf")
@@ -53,6 +62,12 @@ async def upload_pdf(
         return {"message": "PDF processed successfully", "chunkCount": chunk_count}
     except HTTPException:
         raise
+    except RuntimeError as exc:
+        logger.exception("PDF processing configuration failed")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Backend configuration error: {exc}",
+        ) from exc
     except Exception as exc:
         logger.exception("PDF processing failed")
         raise HTTPException(status_code=500, detail="Failed to process PDF.") from exc
@@ -69,6 +84,12 @@ async def upload_url(request: UrlUpload):
         return {"success": True, **result}
     except HTTPException:
         raise
+    except RuntimeError as exc:
+        logger.exception("URL processing configuration failed")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Backend configuration error: {exc}",
+        ) from exc
     except Exception as exc:
         logger.exception("URL processing failed")
         raise HTTPException(status_code=500, detail="Failed to process URL.") from exc
@@ -115,6 +136,12 @@ async def chat(request: ChatRequest):
         }
     except HTTPException:
         raise
+    except RuntimeError as exc:
+        logger.exception("Chat configuration failed")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Backend configuration error: {exc}",
+        ) from exc
     except Exception as exc:
         logger.exception("Chat request failed")
         raise HTTPException(status_code=500, detail="Chat request failed.") from exc

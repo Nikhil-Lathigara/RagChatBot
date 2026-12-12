@@ -9,7 +9,7 @@ services:
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: QDRANT_URL
-        value: "https://your-qdrant-instance"
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: QDRANT_API_KEY
@@ -20,3 +20,9 @@ services:
         value: "Cosine"
       - key: QDRANT_VECTOR_SIZE
         value: "3072"
+      - key: GEMINI_CHAT_MODEL
+        value: "gemini-3.6-flash"
+      - key: GEMINI_EMBEDDING_MODEL
+        value: "gemini-embedding-001"
+      - key: FRONTEND_ORIGINS
+        value: "https://rag-chat-bot-ce7l.vercel.app"
