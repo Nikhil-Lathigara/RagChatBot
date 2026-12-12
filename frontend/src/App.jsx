@@ -20,6 +20,12 @@ const BACKEND_URL =
     ? "http://localhost:5000"
     : "/api");
 
+const getApiErrorMessage = (error) =>
+  error?.response?.data?.detail ||
+  error?.response?.data?.error ||
+  error?.message ||
+  "The request failed.";
+
 /**
  * Custom hook to manage the user's session ID.
  * The session ID is stored in localStorage to persist across page reloads.
@@ -105,7 +111,7 @@ export default function App() {
       });
       addMessage({ role: "assistant", content: data.reply, ts: Date.now() });
     } catch (e) {
-      addMessage({ role: "assistant", content: `Error: ${e.message}`, ts: Date.now() });
+      addMessage({ role: "assistant", content: `Error: ${getApiErrorMessage(e)}`, ts: Date.now() });
     } finally {
       setLoading(false);
     }
@@ -122,7 +128,7 @@ export default function App() {
       await axios.post(`${BACKEND_URL}/upload/pdf`, form);
       addMessage({ role: "assistant", content: `PDF processed: ${file.name}`, ts: Date.now() });
     } catch (e) {
-      addMessage({ role: "assistant", content: `PDF error: ${e.message}` });
+      addMessage({ role: "assistant", content: `PDF error: ${getApiErrorMessage(e)}` });
     } finally {
       setLoading(false);
     }
@@ -136,7 +142,7 @@ export default function App() {
       await axios.post(`${BACKEND_URL}/upload/url`, { url, sessionId });
       addMessage({ role: "assistant", content: `URL added: ${url}`, ts: Date.now() });
     } catch (e) {
-      addMessage({ role: "assistant", content: `URL error: ${e.message}` });
+      addMessage({ role: "assistant", content: `URL error: ${getApiErrorMessage(e)}` });
     } finally {
       setLoading(false);
     }

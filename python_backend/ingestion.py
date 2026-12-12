@@ -42,6 +42,11 @@ def process_pdf(pdf_bytes: bytes, session_id: str) -> int:
         text = " ".join(page.extract_text() or "" for page in reader.pages).strip()
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Could not read the PDF.") from exc
+    if not text:
+        raise HTTPException(
+            status_code=400,
+            detail="The PDF contains no readable text. This may be a scanned document.",
+        )
 
     return _index_text(text, session_id, {"source": "pdf"})
 
