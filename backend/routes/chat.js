@@ -1,58 +1,33 @@
 import express from "express";
 import dotenv from "dotenv";
-import OpenAI from "openai";
-import { ChatPromptTemplate } from "@langchain/core/prompts";
-import { getEmbeddings } from "../services/embeddings.js";
-import { searchEmbedding } from "../services/vectorStore.js";
+import { searchDocuments } from "../services/vectorStore.js";
+import { chatWithAgent } from "../services/ragAgent.js";
 
 dotenv.config();
 const router = express.Router();
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENROUTER_API_KEY,
-  baseURL: "https://integrate.api.nvidia.com/v1",
-});
-
-const CHAT_MODEL = "z-ai/glm4.7";
 const MAX_CONTEXT_CHARS = Number(process.env.MAX_CONTEXT_CHARS || 12000);
 
-const ragPrompt = ChatPromptTemplate.fromMessages([
-  [
-    "system",
-    "You are a retrieval-augmented assistant. Answer only using the provided context. If the context is insufficient, clearly say what is missing.",
-  ],
-  [
-    "human",
-    "Context:\n{context}\n\nQuestion:\n{query}\n\nGive a concise, factual answer grounded in the context.",
-  ],
-]);
+function formatContext(chunks, manualContext) {
+  const sections = chunks
+    .map((chunk, i) => `[Chunk ${i + 1}]\n${chunk}`);
 
-function toContextText(chunks, manualContext) {
-  const normalizedChunks = chunks
-    .map((chunk) => String(chunk || "").trim())
-    .filter(Boolean);
-
-  const sections = normalizedChunks.map(
-    (chunk, index) => `[Chunk ${index + 1}]\n${chunk}`,
-  );
-
-  const extra = String(manualContext || "").trim();
-  if (extra) {
-    sections.push(`[Manual Context]\n${extra}`);
-  }
+  const extra = (manualContext || "").trim();
+  if (extra) sections.push(`[Manual Context]\n${extra}`);
 
   return sections.join("\n\n").slice(0, MAX_CONTEXT_CHARS);
 }
 
-function mapLangChainRoleToOpenAI(role) {
-  if (role === "human") return "user";
-  if (role === "ai") return "assistant";
-  return "system";
+function escapePromptDelimiter(text) {
+  return String(text)
+    .replace(/<retrieved_context>/gi, "<\\retrieved_context>")
+    .replace(/<\/retrieved_context>/gi, "<\\/retrieved_context>")
+    .replace(/<user_request>/gi, "<\\user_request>")
+    .replace(/<\/user_request>/gi, "<\\/user_request>");
 }
 
 router.post("/chat", async (req, res) => {
   try {
-    // Accept either `query` or `message` from frontend
     const { query: q, question, message, urlContext, sessionId } = req.body;
     const query = q || question || message;
 
@@ -60,18 +35,16 @@ router.post("/chat", async (req, res) => {
       return res.status(400).json({ error: "Query is required" });
     }
 
-    const queryEmbedding = await getEmbeddings(query);
-    let retrievedChunks = await searchEmbedding(sessionId, queryEmbedding);
+    let retrievedChunks = await searchDocuments(query, sessionId);
 
-    // Fallback: if session filtering returns nothing, search globally.
     if ((!retrievedChunks || retrievedChunks.length === 0) && sessionId) {
-      retrievedChunks = await searchEmbedding(undefined, queryEmbedding);
+      retrievedChunks = await searchDocuments(query);
     }
 
-    const context = toContextText(retrievedChunks || [], urlContext);
-    if (!context) {
-      const fallback =
-        "I could not find indexed context for this session yet. Please upload a PDF/URL first, then ask again.";
+    const hasContext = retrievedChunks && retrievedChunks.length > 0;
+
+    if (!hasContext && !urlContext) {
+      const fallback = "I could not find indexed context for this session yet. Please upload a PDF/URL first, then ask again.";
       return res.json({
         success: true,
         answer: fallback,
@@ -80,37 +53,16 @@ router.post("/chat", async (req, res) => {
       });
     }
 
-    const formattedMessages = await ragPrompt.formatMessages({
-      context,
-      query,
-    });
-    const messages = formattedMessages.map((msg) => ({
-      role: mapLangChainRoleToOpenAI(msg.getType()),
-      content:
-        typeof msg.content === "string"
-          ? msg.content
-          : JSON.stringify(msg.content),
-    }));
+    const context = formatContext(retrievedChunks || [], urlContext);
+    const agentQuery = `<retrieved_context>\n${escapePromptDelimiter(context)}\n</retrieved_context>\n\n<user_request>\n${escapePromptDelimiter(query)}\n</user_request>\n\nGive a concise, factual answer grounded only in the retrieved context.`;
 
-    const result = await openai.chat.completions.create({
-      model: CHAT_MODEL,
-      temperature: 0.2,
-      messages,
-      max_tokens: 4096,
-      chat_template_kwargs: {
-        enable_thinking: true,
-        clear_thinking: false,
-      },
-    });
+    const result = await chatWithAgent(agentQuery, sessionId, urlContext);
 
-    const responseText =
-      result?.choices?.[0]?.message?.content || "No response generated.";
-    // Return both legacy keys and a `reply` key the frontend expects
     res.json({
       success: true,
-      answer: responseText,
-      reply: responseText,
-      contextChunks: retrievedChunks.length,
+      answer: result.answer,
+      reply: result.reply,
+      contextChunks: retrievedChunks ? retrievedChunks.length : 0,
     });
   } catch (error) {
     console.error("Error in chatbot query:", error);

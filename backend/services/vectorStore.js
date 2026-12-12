@@ -1,220 +1,73 @@
+import "dotenv/config";
+import { QdrantVectorStore } from "@langchain/qdrant";
 import { QdrantClient } from "@qdrant/qdrant-js";
-import { randomUUID } from "crypto";
+import { embeddings } from "./embeddings.js";
 
-const COLLECTION_NAME =
-  process.env.QDRANT_COLLECTION;
+const COLLECTION_NAME = process.env.QDRANT_COLLECTION;
+const VECTOR_SIZE = Number(process.env.QDRANT_VECTOR_SIZE || 4096);
+const DISTANCE = process.env.QDRANT_DISTANCE || "Cosine";
 
-const DISTANCE =
-  process.env.QDRANT_DISTANCE;
-
-  console.log("QDRANT_URL =", process.env.QDRANT_URL);
-const client = new QdrantClient({
+const rawClient = new QdrantClient({
   url: process.env.QDRANT_URL,
   apiKey: process.env.QDRANT_API_KEY,
   checkCompatibility: false,
 });
 
-let collectionReadyPromise = null;
+let vectorStore = null;
 
-/**
- * Check if collection already exists error
- */
-function isCollectionAlreadyExistsError(err) {
-  if (!err) return false;
-
-  const message =
-    `${err?.message || ""} ${
-      err?.data?.status?.error || ""
-    }`.toLowerCase();
-
-  return (
-    err?.status === 409 ||
-    message.includes("already exists")
-  );
-}
-
-/**
- * Ensure collection + payload index exist
- */
-async function ensureCollectionExists(vectorSize) {
-  // Prevent parallel initialization
-  if (collectionReadyPromise) {
-    return collectionReadyPromise;
+async function ensureCollection() {
+  try {
+    await rawClient.getCollection(COLLECTION_NAME);
+  } catch {
+    await rawClient.createCollection(COLLECTION_NAME, {
+      vectors: { size: VECTOR_SIZE, distance: DISTANCE },
+    });
   }
-
-  collectionReadyPromise = (async () => {
-    try {
-      let recreateCollection = false;
-
-      try {
-        const existing =
-          await client.getCollection(COLLECTION_NAME);
-
-        const currentSize =
-          existing.config.params.vectors.size;
-
-        if (currentSize !== vectorSize) {
-          console.log(
-            "⚠️ Vector size mismatch. Recreating collection..."
-          );
-
-          recreateCollection = true;
-        } else {
-          console.log(
-            "✅ Collection already exists"
-          );
-        }
-      } catch (err) {
-        const isNotFound =
-          err?.status === 404 ||
-          `${err?.message || ""}`.includes(
-            "Not found"
-          );
-
-        if (isNotFound) {
-          recreateCollection = true;
-        } else {
-          throw err;
-        }
-      }
-
-      // Recreate collection if needed
-      if (recreateCollection) {
-        try {
-          // Delete old collection if exists
-          try {
-            await client.deleteCollection(
-              COLLECTION_NAME
-            );
-          } catch (_) {}
-
-          // Create collection
-          await client.createCollection(
-            COLLECTION_NAME,
-            {
-              vectors: {
-                size: vectorSize,
-                distance: DISTANCE,
-              },
-            }
-          );
-
-          console.log("✅ Collection created");
-        } catch (createErr) {
-          if (
-            !isCollectionAlreadyExistsError(
-              createErr
-            )
-          ) {
-            throw createErr;
-          }
-
-          console.log(
-            "⚠️ Collection already exists"
-          );
-        }
-      }
-
-      /**
-       * ALWAYS ensure payload index exists
-       */
-      try {
-        await client.createPayloadIndex(
-          COLLECTION_NAME,
-          {
-            field_name: "sessionId",
-            field_schema: "keyword",
-          }
-        );
-
-        console.log(
-          "✅ sessionId payload index created"
-        );
-      } catch (indexErr) {
-        console.log(
-          "⚠️ sessionId index already exists"
-        );
-      }
-    } catch (err) {
-      console.error(
-        "❌ Qdrant initialization failed:",
-        err
-      );
-
-      collectionReadyPromise = null;
-
-      throw err;
-    }
-  })();
-
-  return collectionReadyPromise;
+  try {
+    await rawClient.createPayloadIndex(COLLECTION_NAME, {
+      field_name: "sessionId",
+      field_schema: "keyword",
+    });
+  } catch {
+  }
 }
 
-/**
- * Initialize vector store
- */
-export async function initializeVectorStore(
-  vectorSize
-) {
-  await ensureCollectionExists(vectorSize);
-}
-
-/**
- * Store embedding
- */
-export async function storeEmbedding(
-  sessionId,
-  vector,
-  metadata = {}
-) {
-  await ensureCollectionExists(vector.length);
-
-  await client.upsert(COLLECTION_NAME, {
-    wait: true,
-    points: [
-      {
-        id: randomUUID(),
-        vector,
-        payload: {
-          sessionId,
-          ...metadata,
-        },
-      },
-    ],
+async function getStore() {
+  if (vectorStore) return vectorStore;
+  await ensureCollection();
+  vectorStore = await QdrantVectorStore.fromExistingCollection(embeddings, {
+    client: rawClient,
+    collectionName: COLLECTION_NAME,
   });
+  return vectorStore;
 }
 
-/**
- * Search embeddings
- */
-export async function searchEmbedding(
-  sessionId,
-  vector
-) {
-  await ensureCollectionExists(vector.length);
+export async function initializeVectorStore() {
+  await ensureCollection();
+}
 
-  const result = await client.search(
-    COLLECTION_NAME,
-    {
-      vector,
-      filter: sessionId
-        ? {
-            must: [
-              {
-                key: "sessionId",
-                match: {
-                  value: sessionId,
-                },
-              },
-            ],
-          }
-        : undefined,
-      limit: 5,
-      with_payload: true,
-    }
-  );
+export async function searchDocuments(query, sessionId, k = 5) {
+  const store = await getStore();
+  const filter = sessionId
+    ? { must: [{ key: "sessionId", match: { value: sessionId } }] }
+    : undefined;
+  const results = await store.similaritySearch(query, k, filter);
+  return results.map((r) => r.pageContent);
+}
 
-  return result
-    .map((r) => r.payload?.text)
-    .filter(Boolean);
+export async function searchDocumentsWithMetadata(query, sessionId, k = 5) {
+  const store = await getStore();
+  const filter = sessionId
+    ? { must: [{ key: "sessionId", match: { value: sessionId } }] }
+    : undefined;
+  return store.similaritySearch(query, k, filter);
+}
+
+export async function addDocuments(texts, sessionId, metadata = {}) {
+  const store = await getStore();
+  const docs = texts.map((text, i) => ({
+    pageContent: text,
+    metadata: { sessionId, chunkIndex: i + 1, ...metadata },
+  }));
+  await store.addDocuments(docs);
 }

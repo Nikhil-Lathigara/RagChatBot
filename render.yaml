@@ -1,18 +1,22 @@
 services:
-  - type: web_service
+  - type: web
     name: ragchatbot-backend
-    env: node
+    runtime: python
     plan: starter
     branch: main
-    root: backend
-    buildCommand: npm install
-    startCommand: npm start
+    rootDir: python_backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: QDRANT_URL
         value: "https://your-qdrant-instance"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
       - key: QDRANT_COLLECTION
-        value: "ragchatbot"
+        value: "ragchatbot_gemini"
       - key: QDRANT_DISTANCE
         value: "Cosine"
       - key: QDRANT_VECTOR_SIZE
-        value: "4096"
+        value: "3072"
