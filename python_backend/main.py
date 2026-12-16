@@ -92,7 +92,8 @@ async def upload_url(request: UrlUpload):
         ) from exc
     except Exception as exc:
         logger.exception("URL processing failed")
-        raise HTTPException(status_code=500, detail="Failed to process URL.") from exc
+        detail = str(exc) or "Failed to process URL."
+        raise HTTPException(status_code=500, detail=f"Failed to process URL: {detail}") from exc
 
 
 @app.post("/chat")
@@ -108,7 +109,12 @@ async def chat(request: ChatRequest):
     try:
         documents = await run_in_threadpool(search_documents, query, session_id)
         manual_context = request.urlContext
-        context_parts = [document.page_content for document in documents]
+        context_parts = []
+        for document in documents:
+            source = document.metadata.get("source", "source")
+            url = document.metadata.get("url")
+            label = f"[Source: {source}{f' | {url}' if url else ''}]"
+            context_parts.append(f"{label}\n{document.page_content}")
         if isinstance(manual_context, str) and manual_context.strip():
             context_parts.append(manual_context.strip())
         context = "\n\n".join(context_parts)[:12_000]

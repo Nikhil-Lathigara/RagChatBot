@@ -79,6 +79,14 @@ def _validate_public_http_url(url: str) -> tuple[str, str]:
 def _extract_page(html: str, page_url: str) -> tuple[str, list[str]]:
     soup = BeautifulSoup(html, "html.parser")
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    meta_parts: list[str] = []
+    for meta in soup.find_all("meta"):
+        content = (meta.get("content") or "").strip()
+        if not content:
+            continue
+        key = (meta.get("name") or meta.get("property") or "").strip().lower()
+        if key in {"description", "og:description", "og:title", "twitter:description", "twitter:title", "keywords", "author"}:
+            meta_parts.append(content)
     for element in soup(["script", "style", "noscript", "iframe", "svg", "canvas"]):
         element.decompose()
 
@@ -93,7 +101,11 @@ def _extract_page(html: str, page_url: str) -> tuple[str, list[str]]:
             same_origin_links.add(urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, "")))
             if len(same_origin_links) >= MAX_URL_PAGES:
                 break
-    return f"{title}\n{text}".strip(), list(same_origin_links)
+    parts_out = [p for p in [title, " ".join(meta_parts), text] if p]
+    content = "\n".join(parts_out).strip()
+    if content:
+        content = f"Source URL: {page_url}\n{content}"
+    return content, list(same_origin_links)
 
 
 def _fetch_page(client: httpx.Client, page_url: str) -> tuple[str, str, str]:
@@ -104,15 +116,13 @@ def _fetch_page(client: httpx.Client, page_url: str) -> tuple[str, str, str]:
             with client.stream(
                 "GET",
                 normalized_url,
-                headers={"User-Agent": "RagChatBot/1.0"},
+                headers={"User-Agent": "Mozilla/5.0 (compatible; RagChatBot/1.0; +https://localhost)"},
+                follow_redirects=False,
             ) as response:
                 if response.is_redirect:
                     location = response.headers.get("location")
                     if not location:
-                        raise HTTPException(
-                            status_code=502,
-                            detail="Webpage returned an invalid redirect.",
-                        )
+                        raise HTTPException(status_code=502, detail="Webpage returned an invalid redirect.")
                     redirect_url = urljoin(normalized_url, location)
                     continue
                 response.raise_for_status()
@@ -121,33 +131,34 @@ def _fetch_page(client: httpx.Client, page_url: str) -> tuple[str, str, str]:
                     try:
                         declared_size = int(content_length)
                     except ValueError as exc:
-                        raise HTTPException(
-                            status_code=502,
-                            detail="Webpage returned an invalid content length.",
-                        ) from exc
+                        raise HTTPException(status_code=502, detail="Webpage returned an invalid content length.") from exc
                     if declared_size > MAX_HTML_BYTES:
-                        raise HTTPException(
-                            status_code=413,
-                            detail="Webpage exceeds the 5 MB limit.",
-                        )
+                        raise HTTPException(status_code=413, detail="Webpage exceeds the 5 MB limit.")
                 body = bytearray()
                 for part in response.iter_bytes():
                     body.extend(part)
                     if len(body) > MAX_HTML_BYTES:
-                        raise HTTPException(
-                            status_code=413,
-                            detail="Webpage exceeds the 5 MB limit.",
-                        )
-                html = bytes(body).decode(
-                    response.encoding or "utf-8",
-                    errors="replace",
-                )
+                        raise HTTPException(status_code=413, detail="Webpage exceeds the 5 MB limit.")
+                html = bytes(body).decode(response.encoding or "utf-8", errors="replace")
                 return html, normalized_url, origin
+        except HTTPException:
+            raise
+        except httpx.HTTPStatusError as exc:
+            # Fallback: use MCP fetch_webpage tool for single-page extraction when direct fetch is blocked.
+            try:
+                from tools.mcp_server import fetch_webpage as mcp_fetch
+                mcp_result = mcp_fetch(normalized_url)
+                if isinstance(mcp_result, dict) and mcp_result.get("text"):
+                    title = mcp_result.get("title", "")
+                    text = (title + "\n" + mcp_result["text"]).strip()
+                    html = f"<html><head><title>{title}</title></head><body><p>{text}</p></body></html>"
+                    return html, normalized_url, origin
+            except Exception:
+                pass
+            status = exc.response.status_code if exc.response is not None else "error"
+            raise HTTPException(status_code=502, detail=f"Could not fetch webpage ({status}): {normalized_url}") from exc
         except httpx.HTTPError as exc:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Could not fetch webpage: {normalized_url}",
-            ) from exc
+            raise HTTPException(status_code=502, detail=f"Could not fetch webpage: {normalized_url}") from exc
 
     raise HTTPException(status_code=502, detail="Webpage redirected too many times.")
 

@@ -139,8 +139,11 @@ export default function App() {
     setLoading(true);
     try {
       // Make a POST request to the backend URL upload endpoint.
-      await axios.post(`${BACKEND_URL}/upload/url`, { url, sessionId });
-      addMessage({ role: "assistant", content: `URL added: ${url}`, ts: Date.now() });
+      const { data } = await axios.post(`${BACKEND_URL}/upload/url`, { url, sessionId });
+      const pages = data?.pagesProcessed ?? 0;
+      const chunks = data?.totalChunks ?? 0;
+      const note = chunks <= 1 ? " (little readable text found; JS-rendered pages may not be fully extractable)" : "";
+      addMessage({ role: "assistant", content: `URL added: ${url} (${pages} page(s), ${chunks} chunk(s))${note}`, ts: Date.now() });
     } catch (e) {
       addMessage({ role: "assistant", content: `URL error: ${getApiErrorMessage(e)}` });
     } finally {
@@ -194,7 +197,7 @@ export default function App() {
 
       {/* Toolbar */}
       <div className="fixed bottom-24 left-0 right-0 mx-auto max-w-5xl px-4">
-        <Toolbar onOpenPdf={() => setShowPdf(true)} onOpenUrl={() => setShowUrl(true)} onClear={clearChat} />
+        <Toolbar onOpenPdf={() => setShowPdf(true)} onOpenUrl={() => setShowUrl(true)} onClear={() => { clearChat(); resetSession(); }} />
       </div>
 
       {/* Composer */}

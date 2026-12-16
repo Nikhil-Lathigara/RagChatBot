@@ -39,6 +39,26 @@ def get_vector_store() -> QdrantVectorStore:
                 distance=distance,
             ),
         )
+    else:
+        collection = client.get_collection(config.QDRANT_COLLECTION)
+        vectors = collection.config.params.vectors
+        existing_size = vectors.size if hasattr(vectors, "size") else None
+        if existing_size and existing_size != config.QDRANT_VECTOR_SIZE:
+            points_count = collection.points_count or 0
+            if points_count == 0:
+                client.delete_collection(config.QDRANT_COLLECTION)
+                client.create_collection(
+                    collection_name=config.QDRANT_COLLECTION,
+                    vectors_config=models.VectorParams(
+                        size=config.QDRANT_VECTOR_SIZE,
+                        distance=distance,
+                    ),
+                )
+            else:
+                raise RuntimeError(
+                    f"Qdrant collection '{config.QDRANT_COLLECTION}' uses {existing_size}-dim vectors but "
+                    f"QDRANT_VECTOR_SIZE={config.QDRANT_VECTOR_SIZE}. Use a new collection or matching embedding size."
+                )
 
     client.create_payload_index(
         collection_name=config.QDRANT_COLLECTION,
